@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Admin - Payment Proof Verification</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+  <div class="admin-container">
+    <header>
+      <h1>Admin Payment Verification Panel</h1>
+      <p>Verify payment screenshots and mark Yes (Confirmed) or No (Declined)</p>
+    </header>
+
+    <!-- Admin Login -->
+    <div id="loginSection" class="card" style="max-width:420px; margin:0 auto;">
+      <h3 class="section-title">Admin Login</h3>
+      <form id="loginForm">
+        <div class="form-group">
+          <label for="adminEmail">Admin Email</label>
+          <input type="email" id="adminEmail" placeholder="admin@example.com" required>
+        </div>
+        <div class="form-group">
+          <label for="adminPass">Password</label>
+          <input type="password" id="adminPass" placeholder="Enter password" required>
+        </div>
+        <button type="submit" class="btn btn-gold" id="loginBtn">Login to Dashboard</button>
+      </form>
+    </div>
+
+    <!-- Admin Dashboard -->
+    <div id="dashboardSection" style="display:none;">
+      <div class="top-bar">
+        <div>
+          <strong id="countLabel">Loading registrations...</strong>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button class="btn btn-outline btn-sm" onclick="loadRegistrations()">Refresh</button>
+          <button class="btn btn-outline btn-sm" onclick="logoutAdmin()">Logout</button>
+        </div>
+      </div>
+
+      <div id="registrationsList"></div>
+    </div>
+  </div>
+
+  <script src="config.js"></script>
+  <script>
+    // Check existing admin session on load
+    (async () => {
+      const { data: { session } } = await supabaseClient.auth.getSession();
+      if (session) {
+        showDashboard();
+      }
+    })();
+
+    document.getElementById('loginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('loginBtn');
+      btn.disabled = true;
+      btn.innerText = 'Signing in...';
+
+      const email = document.getElementById('adminEmail').value.trim();
+      const password = document.getElementById('adminPass').value;
+
+      const { error } = await supabaseClient.auth.signInWithPassword({ email, password });
+      if (error) {
+        alert('Login Failed: ' + error.message);
+        btn.disabled = false;
+        btn.innerText = 'Login to Dashboard';
+        return;
+      }
+
+      showDashboard();
+    });
+
+    function showDashboard() {
+      document.getElementById('loginSection').style.display = 'none';
+      document.getElementById('dashboardSection').style.display = 'block';
+      loadRegistrations();
+
+      // Auto-refresh when new registrations arrive
+      supabaseClient
+        .channel('admin-live')
+        .on('postgres_changes', {
+          event: '*',
+          schema: 'public',
+          table: 'ff_registrations'
+        }, () => {
+          loadRegistrations();
+        })
+        .subscribe();
+    }
+
+    async function logoutAdmin() {
+      await supabaseClient.auth.signOut();
+      location.reload();
+    }
+
+    async function loadRegistrations() {
+      const { data, error } = await supabaseClient
+        .from('ff_registrations')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (error) {
+        alert('Error loading data: ' + error.message);
+        return;
+      }
+
+      document.getElementById('countLabel').innerText = `Total Squads Registered: ${data.length}`;
+      const list = document.getElementById('registrationsList');
+
+      if (data.length === 0) {
+        list.innerHTML = '<div class="card"><p>No registrations yet.</p></div>';
+        return;
+      }
+
+      list.innerHTML = data.map(team => {
+        const badgeClass =
+          team.status === 'confirmed' ? 'badge-confirmed' :
+          team.status === 'declined' ? 'badge-declined' : 'badge-pending';
+
+        const statusText =
+          team.status === 'confirmed' ? 'YES - PAYMENT CONFIRMED' :
+          team.status === 'declined' ? 'NO - DECLINED' : 'PENDING';
+
+        return `
+          <div class="card">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+              <h3 style="color:var(--accent-gold);">${escapeHtml(team.team_name)}</h3>
+              <span class="badge ${badgeClass}">${statusText}</span>
+            </div>
+
+            <p><strong>Leader:</strong> ${escapeHtml(team.leader_name)} &nbsp;|&nbsp; <strong>Mobile:</strong> ${escapeHtml(team.mobile_number)}</p>
+            <p style="margin-top:4px;"><strong>FF Players:</strong>
+              1) ${escapeHtml(team.player1_ff_name)},
+              2) ${escapeHtml(team.player2_ff_name)},
+              3) ${escapeHtml(team.player3_ff_name)},
+              4) ${escapeHtml(team.player4_ff_name)}
+            </p>
+            <p style="margin-top:4px;"><strong>Payment Option Selected:</strong> ${team.payment_done ? 'Yes' : 'No'}</p>
+
+            ${team.screenshot_url
+              ? `<a href="${team.screenshot_url}" target="_blank" rel="noopener">
+                   <img src="${team.screenshot_url}" alt="Payment Proof" class="proof-img">
+                 </a>
+                 <small style="color:var(--text-muted); display:block;">Click screenshot to view full size</small>`
+              : `<p style="color:var(--red-light); margin-top:8px;"><em>No payment screenshot uploaded</em></p>`
+            }
+
+            <div class="action-row">
+              <button class="btn btn-yes btn-sm" onclick="updateStatus('${team.id}', 'confirmed')">
+                Yes (Payment Confirmed)
+              </button>
+              <button class="btn btn-no btn-sm" onclick="updateStatus('${team.id}', 'declined')">
+                No (Declined)
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function updateStatus(id, newStatus) {
+      const { error } = await supabaseClient
+        .from('ff_registrations')
+        .update({ status: newStatus })
+        .eq('id', id);
+
+      if (error) {
+        alert('Update failed: ' + error.message);
+      } else {
+        loadRegistrations();
+      }
+    }
+
+    function escapeHtml(str) {
+      if (!str) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+  </script>
+</body>
+</html>
